@@ -111,6 +111,19 @@ class BaseQueryEngine:
             popen_kwargs['preexec_fn'] = lambda: signal.pthread_sigmask(
                 signal.SIG_UNBLOCK, [signal.SIGINT, signal.SIGTERM]
             )
+        else:
+            # On Windows, give the engine its own console process group so
+            # that any CTRL_C_EVENT generated during its teardown does not
+            # cascade up to the parent process. Without this, an engine
+            # cycle (e.g. ``recreate_prisma_client`` / a health-watchdog
+            # reconnect in libraries built on top of prisma-client-py) can
+            # deliver SIGINT to a hidden, console-less parent that has no
+            # legitimate Ctrl+C path, killing the parent. ``CREATE_NO_WINDOW``
+            # additionally prevents a fleeting console window from appearing
+            # when the parent itself runs hidden.
+            popen_kwargs['creationflags'] = (
+                subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
+            )
 
         self.process = subprocess.Popen(args, **popen_kwargs)
 

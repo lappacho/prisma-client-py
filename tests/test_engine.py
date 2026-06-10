@@ -1,7 +1,9 @@
 import signal
 import asyncio
 import contextlib
+import subprocess
 from typing import Iterator, Optional
+from unittest import mock
 from pathlib import Path
 
 import pytest
@@ -16,6 +18,11 @@ from prisma.binaries import platform
 from prisma.engine.query import QueryEngine
 
 from .utils import Testdir, skipif_windows
+
+skipif_not_windows = pytest.mark.skipif(
+    platform.name() != 'windows',
+    reason='Test exercises a Windows-only spawn flag',
+)
 
 
 @contextlib.contextmanager
@@ -84,6 +91,36 @@ def test_stopping_engine_on_closed_loop() -> None:
     with no_event_loop():
         engine = QueryEngine(dml_path=Path.cwd())
         engine.stop()
+
+
+@skipif_not_windows
+def test_engine_spawn_uses_new_process_group_on_windows(tmp_path: Path) -> None:
+    """On Windows the engine subprocess is given its own console process group.
+
+    Without ``CREATE_NEW_PROCESS_GROUP`` the engine inherits the parent's
+    console group; any ``CTRL_C_EVENT`` it generates during its teardown
+    cascades up to the parent. Libraries that wrap prisma-client-py and run
+    the parent hidden (e.g. background services with no Ctrl+C path) get
+    SIGINT-killed by their own child as a result.
+    """
+    fake_engine = tmp_path / 'prisma-query-engine.exe'
+    fake_engine.touch()
+
+    engine = QueryEngine(dml_path=Path.cwd())
+
+    with mock.patch.object(subprocess, 'Popen', autospec=True) as popen_mock:
+        engine._spawn_process(file=fake_engine, datasources=None)
+
+    assert popen_mock.call_count == 1
+    creationflags = popen_mock.call_args.kwargs.get('creationflags', 0)
+    assert creationflags & subprocess.CREATE_NEW_PROCESS_GROUP, (
+        'engine subprocess.Popen must be called with CREATE_NEW_PROCESS_GROUP '
+        'on Windows so its CTRL_C_EVENTs do not reach the parent'
+    )
+    assert creationflags & subprocess.CREATE_NO_WINDOW, (
+        'engine subprocess.Popen must also be called with CREATE_NO_WINDOW '
+        'so a fleeting console window does not appear when the parent runs hidden'
+    )
 
 
 def test_engine_binary_does_not_exist(monkeypatch: MonkeyPatch) -> None:
